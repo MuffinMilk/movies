@@ -9,7 +9,11 @@
       "destination": "https://image.tmdb.org/t/p/:path*"
     },
     {
-      "source": "/(.*)",
+      "source": "/api/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

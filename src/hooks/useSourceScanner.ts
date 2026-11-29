@@ -112,6 +112,9 @@ export function useSourceScanner({
     });
 
     const es = new EventSource(`/api/sources/scan?${params.toString()}`);
+    const fallbackAbort = new AbortController();
+    let isDisposed = false;
+    let receivedSseMessage = false;
     let bestUnshieldedEmbed: SourceScanResult | null = null;
     let bestShieldedEmbed: SourceScanResult | null = null;
     const directSourceIds = new Set(
@@ -120,7 +123,7 @@ export function useSourceScanner({
     const finishedDirectIds = new Set<string>();
 
     const commitAutoSelection = (chosen: SourceScanResult) => {
-      if (hasAutoSelectedRef.current) return;
+      if (hasAutoSelectedRef.current || isDisposed) return;
       hasAutoSelectedRef.current = true;
       if (autoSelectTimerRef.current) {
         clearTimeout(autoSelectTimerRef.current);
@@ -133,7 +136,128 @@ export function useSourceScanner({
       setAutoSelectedResult(chosen);
     };
 
+    const applyClientEmbedFallback = () => {
+      if (isDisposed) return;
+      const fallbackMap: Record<string, SourceScanResult> = {};
+      let firstAvailableEmbed: SourceScanResult | null = null;
+
+      for (const s of sources) {
+        const embedUrl = buildSourceEmbedUrl(s, type, tmdbId, season, episode);
+        const canUseClientEmbed =
+          !s.directCapable && s.id !== 'vidzee' && s.id !== '123embed' && !s.isFrench;
+        const entry: SourceScanResult = {
+          sourceId: s.id,
+          name: s.name,
+          isFrench: s.isFrench,
+          status: canUseClientEmbed ? 'available' : 'unavailable',
+          playbackMode: 'embed',
+          embedUrl,
+          reason: canUseClientEmbed
+            ? 'Source player ready'
+            : 'Direct scanner unavailable',
+        };
+        fallbackMap[s.id] = entry;
+        if (canUseClientEmbed && !firstAvailableEmbed) {
+          firstAvailableEmbed = entry;
+        }
+      }
+
+      // If all non-direct embeds were filtered, keep safe embed URLs usable
+      if (!firstAvailableEmbed && sources.length > 0) {
+        for (const s of sources) {
+          if (!s.directCapable) {
+            const entry = fallbackMap[s.id];
+            entry.status = 'available';
+            entry.reason = 'Source player ready';
+            if (!firstAvailableEmbed) firstAvailableEmbed = entry;
+          }
+        }
+      }
+
+      setResultsMap(fallbackMap);
+      setScannedCount(sources.length);
+      setIsScanning(false);
+      if (stepTimerRef.current) {
+        clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+
+      if (firstAvailableEmbed) {
+        commitAutoSelection(firstAvailableEmbed);
+      } else {
+        setScanError('Source scanner unavailable.');
+      }
+    };
+
+    const runJsonFallbackScan = async () => {
+      try {
+        const res = await fetch(
+          `/api/sources/scan?${params.toString()}&format=json`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: fallbackAbort.signal,
+          }
+        );
+        if (isDisposed) return;
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !contentType.includes('application/json')) {
+          applyClientEmbedFallback();
+          return;
+        }
+
+        const payload = (await res.json()) as {
+          results?: SourceScanResult[];
+        };
+        if (isDisposed) return;
+
+        if (!Array.isArray(payload.results) || payload.results.length === 0) {
+          applyClientEmbedFallback();
+          return;
+        }
+
+        const nextMap: Record<string, SourceScanResult> = {};
+        let firstDirect: SourceScanResult | null = null;
+        let firstUnshielded: SourceScanResult | null = null;
+        let firstShielded: SourceScanResult | null = null;
+
+        for (const item of payload.results) {
+          nextMap[item.sourceId] = item;
+          if (item.status === 'available') {
+            if (item.playbackMode === 'direct' && !firstDirect) {
+              firstDirect = item;
+            } else if (!item.shielded && !firstUnshielded) {
+              firstUnshielded = item;
+            } else if (!firstShielded) {
+              firstShielded = item;
+            }
+          }
+        }
+
+        setResultsMap((prev) => ({ ...prev, ...nextMap }));
+        setScannedCount(payload.results.length);
+        setIsScanning(false);
+        if (stepTimerRef.current) {
+          clearInterval(stepTimerRef.current);
+          stepTimerRef.current = null;
+        }
+
+        const best = firstDirect || firstUnshielded || firstShielded;
+        if (best) {
+          commitAutoSelection(best);
+        } else {
+          setScanError('None of the sources would play this.');
+        }
+      } catch {
+        if (!isDisposed && !fallbackAbort.signal.aborted) {
+          applyClientEmbedFallback();
+        }
+      }
+    };
+
     es.onmessage = (event) => {
+      receivedSseMessage = true;
       try {
         const data = JSON.parse(event.data);
 
@@ -200,12 +324,21 @@ export function useSourceScanner({
     };
 
     es.onerror = () => {
+      es.close();
+      if (isDisposed) return;
+
+      // If EventSource failed before receiving any SSE frame (e.g., text/html or buffered proxy),
+      // immediately fall back to non-streaming JSON scan / client embed fallback.
+      if (!receivedSseMessage && !hasAutoSelectedRef.current) {
+        void runJsonFallbackScan();
+        return;
+      }
+
       setIsScanning(false);
       if (stepTimerRef.current) {
         clearInterval(stepTimerRef.current);
         stepTimerRef.current = null;
       }
-      es.close();
 
       if (!hasAutoSelectedRef.current) {
         if (bestUnshieldedEmbed) {
@@ -219,6 +352,8 @@ export function useSourceScanner({
     };
 
     return () => {
+      isDisposed = true;
+      fallbackAbort.abort();
       if (autoSelectTimerRef.current) {
         clearTimeout(autoSelectTimerRef.current);
         autoSelectTimerRef.current = null;
