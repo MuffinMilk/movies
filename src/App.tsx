@@ -11,7 +11,7 @@ import Shows from './pages/Shows';
 import Anime from './pages/Anime';
 import Live from './pages/Live';
 import Channel from './pages/Channel';
-import WarningModal from './components/WarningModal';
+import AnnouncementsModal from './components/AnnouncementsModal';
 
 export default function App() {
   const [showProfileSelector, setShowProfileSelector] = useState(true);
@@ -27,7 +27,7 @@ export default function App() {
         )}
         <Header onOpenProfiles={() => setShowProfileSelector(true)} />
         <main className="w-full min-h-screen">
-          <WarningModal />
+          <AnnouncementsModal />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/live" element={<Live />} />

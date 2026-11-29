@@ -23,6 +23,7 @@ import Row from '../components/Row';
 import Top10Row from '../components/Top10Row';
 import ChannelsRow from '../components/ChannelsRow';
 import LandscapeRow from '../components/LandscapeRow';
+import ContinueWatchingRow from '../components/ContinueWatchingRow';
 import MediaDetailModal from '../components/MediaDetailModal';
 import { Loader2, Play, Info } from 'lucide-react';
 
@@ -251,6 +252,9 @@ export default function Home() {
 
       {/* Featured Landscape Carousel */}
       <LandscapeRow items={nowPlaying.length > 0 ? nowPlaying : (heroMovies.length > 0 ? heroMovies : trending as Movie[])} />
+
+      {/* Continue Watching */}
+      <ContinueWatchingRow />
 
       {/* Channels & Apps */}
       <ChannelsRow />

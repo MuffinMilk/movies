@@ -158,6 +158,7 @@ export default function Show() {
           title={`${show.name} - S${selectedSeason} E${activeEpisode.episode_number}: ${activeEpisode.name}`}
           type="show"
           tmdbId={show.id}
+          releaseYear={releaseYear}
           season={selectedSeason}
           episode={activeEpisode.episode_number}
           backdropPath={activeEpisode.still_path || show.backdrop_path || undefined}

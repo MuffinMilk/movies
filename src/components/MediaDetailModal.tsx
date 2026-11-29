@@ -93,6 +93,7 @@ export default function MediaDetailModal({ item, type, onClose }: MediaDetailMod
         title={title}
         type={type}
         tmdbId={currentItem.id}
+        releaseYear={releaseYear}
         backdropPath={currentItem.backdrop_path || undefined}
         posterPath={currentItem.poster_path || undefined}
         onClose={() => setIsPlayingVideo(false)}
