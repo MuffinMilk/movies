@@ -93,7 +93,6 @@ export function useSourceScanner({
     setStatusMessage(`Loading ${sources[0]?.name || 'sources'}...`);
     setResultsMap(createInitialResults(type, tmdbId, season, episode));
 
-    // Smoothly step through source names while backend probes run in parallel
     let stepIdx = 0;
     stepTimerRef.current = setInterval(() => {
       stepIdx += 1;
@@ -115,12 +114,14 @@ export function useSourceScanner({
     const fallbackAbort = new AbortController();
     let isDisposed = false;
     let receivedSseMessage = false;
+    let hasAttemptedDirectRetry = false;
     let bestUnshieldedEmbed: SourceScanResult | null = null;
     let bestShieldedEmbed: SourceScanResult | null = null;
     const directSourceIds = new Set(
       sources.filter((s) => s.directCapable).map((s) => s.id)
     );
     const finishedDirectIds = new Set<string>();
+    let foundDirectViaSse = false;
 
     const commitAutoSelection = (chosen: SourceScanResult) => {
       if (hasAutoSelectedRef.current || isDisposed) return;
@@ -134,6 +135,49 @@ export function useSourceScanner({
         stepTimerRef.current = null;
       }
       setAutoSelectedResult(chosen);
+    };
+
+    const runDirectOnlyRetry = async () => {
+      if (isDisposed || hasAttemptedDirectRetry) return false;
+      hasAttemptedDirectRetry = true;
+      try {
+        setStatusMessage('Retrying custom sources...');
+        const res = await fetch(
+          `/api/sources/scan?${params.toString()}&format=json&mode=direct`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: fallbackAbort.signal,
+          }
+        );
+        if (isDisposed || !res.ok) return false;
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) return false;
+
+        const payload = (await res.json()) as {
+          results?: SourceScanResult[];
+        };
+        if (isDisposed || !Array.isArray(payload.results)) return false;
+
+        let firstDirect: SourceScanResult | null = null;
+        const patch: Record<string, SourceScanResult> = {};
+        for (const item of payload.results) {
+          patch[item.sourceId] = item;
+          if (item.status === 'available' && item.playbackMode === 'direct' && !firstDirect) {
+            firstDirect = item;
+          }
+        }
+        setResultsMap((prev) => ({ ...prev, ...patch }));
+        if (firstDirect) {
+          if (!hasAutoSelectedRef.current) {
+            commitAutoSelection(firstDirect);
+          }
+          return true;
+        }
+      } catch {
+        // Ignore retry failures
+      }
+      return false;
     };
 
     const applyClientEmbedFallback = () => {
@@ -162,7 +206,6 @@ export function useSourceScanner({
         }
       }
 
-      // If all non-direct embeds were filtered, keep safe embed URLs usable
       if (!firstAvailableEmbed && sources.length > 0) {
         for (const s of sources) {
           if (!s.directCapable) {
@@ -189,8 +232,9 @@ export function useSourceScanner({
       }
     };
 
-    const runJsonFallbackScan = async () => {
+    const runJsonFallbackScan = async (attempt = 0) => {
       try {
+        setStatusMessage(attempt > 0 ? 'Retrying custom sources...' : 'Checking custom sources...');
         const res = await fetch(
           `/api/sources/scan?${params.toString()}&format=json`,
           {
@@ -203,6 +247,10 @@ export function useSourceScanner({
 
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (!res.ok || !contentType.includes('application/json')) {
+          if (attempt < 1 && res.status >= 500) {
+            await new Promise((r) => setTimeout(r, 700));
+            if (!isDisposed) return runJsonFallbackScan(attempt + 1);
+          }
           applyClientEmbedFallback();
           return;
         }
@@ -213,6 +261,10 @@ export function useSourceScanner({
         if (isDisposed) return;
 
         if (!Array.isArray(payload.results) || payload.results.length === 0) {
+          if (attempt < 1) {
+            await new Promise((r) => setTimeout(r, 700));
+            if (!isDisposed) return runJsonFallbackScan(attempt + 1);
+          }
           applyClientEmbedFallback();
           return;
         }
@@ -237,6 +289,12 @@ export function useSourceScanner({
 
         setResultsMap((prev) => ({ ...prev, ...nextMap }));
         setScannedCount(payload.results.length);
+
+        if (!firstDirect && (firstUnshielded || firstShielded)) {
+          await runDirectOnlyRetry();
+        }
+
+        if (isDisposed) return;
         setIsScanning(false);
         if (stepTimerRef.current) {
           clearInterval(stepTimerRef.current);
@@ -251,6 +309,10 @@ export function useSourceScanner({
         }
       } catch {
         if (!isDisposed && !fallbackAbort.signal.aborted) {
+          if (attempt < 1) {
+            await new Promise((r) => setTimeout(r, 700));
+            if (!isDisposed) return runJsonFallbackScan(attempt + 1);
+          }
           applyClientEmbedFallback();
         }
       }
@@ -273,6 +335,10 @@ export function useSourceScanner({
             finishedDirectIds.add(result.sourceId);
           }
 
+          if (result.status === 'available' && result.playbackMode === 'direct') {
+            foundDirectViaSse = true;
+          }
+
           if (!hasAutoSelectedRef.current && result.status === 'available') {
             if (result.playbackMode === 'direct') {
               commitAutoSelection(result);
@@ -280,7 +346,6 @@ export function useSourceScanner({
             } else if (!result.shielded) {
               if (!bestUnshieldedEmbed) {
                 bestUnshieldedEmbed = result;
-                // Wait for all direct-stream extractors to finish before falling back to embed
                 const delayMs =
                   finishedDirectIds.size >= directSourceIds.size ? 150 : 5000;
                 autoSelectTimerRef.current = setTimeout(() => {
@@ -294,7 +359,6 @@ export function useSourceScanner({
             }
           }
 
-          // If all direct-capable extractors finished without finding a direct stream and we already have an embed ready, launch it promptly
           if (
             !hasAutoSelectedRef.current &&
             bestUnshieldedEmbed &&
@@ -303,20 +367,27 @@ export function useSourceScanner({
             commitAutoSelection(bestUnshieldedEmbed);
           }
         } else if (data.type === 'done') {
-          setIsScanning(false);
-          if (stepTimerRef.current) {
-            clearInterval(stepTimerRef.current);
-            stepTimerRef.current = null;
-          }
           es.close();
-
-          if (!hasAutoSelectedRef.current) {
-            if (bestUnshieldedEmbed) {
-              commitAutoSelection(bestUnshieldedEmbed);
-            } else if (bestShieldedEmbed) {
-              commitAutoSelection(bestShieldedEmbed);
+          const finalize = async () => {
+            if (!foundDirectViaSse && !isDisposed) {
+              await runDirectOnlyRetry();
             }
-          }
+            if (isDisposed) return;
+            setIsScanning(false);
+            if (stepTimerRef.current) {
+              clearInterval(stepTimerRef.current);
+              stepTimerRef.current = null;
+            }
+
+            if (!hasAutoSelectedRef.current) {
+              if (bestUnshieldedEmbed) {
+                commitAutoSelection(bestUnshieldedEmbed);
+              } else if (bestShieldedEmbed) {
+                commitAutoSelection(bestShieldedEmbed);
+              }
+            }
+          };
+          void finalize();
         }
       } catch {
         // Ignore malformed SSE payload
@@ -327,10 +398,8 @@ export function useSourceScanner({
       es.close();
       if (isDisposed) return;
 
-      // If EventSource failed before receiving any SSE frame (e.g., text/html or buffered proxy),
-      // immediately fall back to non-streaming JSON scan / client embed fallback.
       if (!receivedSseMessage && !hasAutoSelectedRef.current) {
-        void runJsonFallbackScan();
+        void runJsonFallbackScan(0);
         return;
       }
 

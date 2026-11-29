@@ -231,6 +231,7 @@ export default function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const failedDirectIdsRef = useRef<Set<string>>(new Set());
+  const hasRetried403Ref = useRef(false);
   const orderedResultsRef = useRef<SourceScanResult[]>(orderedResults);
   orderedResultsRef.current = orderedResults;
 
@@ -299,6 +300,7 @@ export default function VideoPlayer({
   useEffect(() => {
     if (!tmdbId) return;
     failedDirectIdsRef.current.clear();
+    hasRetried403Ref.current = false;
   }, [tmdbId, type, currentSeason, currentEpisode]);
 
   useEffect(() => {
@@ -313,7 +315,7 @@ export default function VideoPlayer({
     setHlsLevels([]);
     setQuality('Auto');
 
-    const handleFatalStreamError = () => {
+    const handleFatalStreamError = (httpStatus?: number) => {
       setIsStreamBuffering(false);
       failedDirectIdsRef.current.add(selectedSource.id);
       const latestResults = orderedResultsRef.current;
@@ -331,6 +333,13 @@ export default function VideoPlayer({
           showNotice(`Switched direct stream to ${nextDirect.name}`);
           return;
         }
+      }
+      if (httpStatus === 403 && tmdbId && !hasRetried403Ref.current) {
+        hasRetried403Ref.current = true;
+        failedDirectIdsRef.current.clear();
+        showNotice('Refreshing custom stream token...');
+        rescan();
+        return;
       }
       const fallbackEmbed = latestResults.find(
         (r) => r.status === 'available' && r.playbackMode === 'embed'
@@ -389,9 +398,10 @@ export default function VideoPlayer({
         });
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (data.fatal) {
+            const status = data.response?.code;
             hls?.destroy();
             hlsRef.current = null;
-            handleFatalStreamError();
+            handleFatalStreamError(status);
           }
         });
       } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {

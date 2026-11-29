@@ -1,6 +1,6 @@
 {
-  "summary":  "Implementation plan to discover, test, and integrate additional working custom player streaming sources and mirrors into the applet.",
-  "updatedAt":  "2026-11-29T06:05:02.217602851Z",
+  "summary":  "Implementation plan to fix zero custom player sources on Vercel by fixing serverless ESM bundling/routing, adding more direct HLS extractors, and adding automatic serverless scan retries and cross-container resilience.",
+  "updatedAt":  "2026-11-29T18:34:07.049890387Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

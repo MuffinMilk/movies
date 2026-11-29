@@ -151,13 +151,24 @@ export default function SourcesDrawer({
         {/* Sources List */}
         <div className="flex-1 overflow-y-auto divide-y divide-white/5">
           {filteredResults.length === 0 ? (
-            <div className="p-8 text-center space-y-2">
+            <div className="p-8 text-center space-y-3">
               <p className="text-sm font-semibold text-gray-300">
                 No matching sources
               </p>
               <p className="text-xs text-gray-500">
-                Try clearing your filter or running a fresh scan.
+                {activeTab === 'direct' && !isScanning
+                  ? 'Custom direct extractors timed out or are blocked on this title.'
+                  : 'Try clearing your filter or running a fresh scan.'}
               </p>
+              {activeTab === 'direct' && !isScanning && (
+                <button
+                  onClick={onRescan}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white text-black hover:bg-gray-200 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry custom scan</span>
+                </button>
+              )}
             </div>
           ) : (
             filteredResults.map((item) => {
